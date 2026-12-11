@@ -76,9 +76,9 @@ probe runs — mainly useful for debugging.
   [Porting to another shell](#porting-to-another-shell).
 - **A Rust toolchain** — installation compiles the watcher from source. There
   are no prebuilt binaries.
-- macOS or Linux. Developed and tested on macOS; the Rust and shell sides are
-  all portable and Linux should work, but it has not been run there. Reports
-  welcome.
+- macOS or Linux. Developed on macOS; CI runs the full test suite on macOS
+  and Linux (Ubuntu), including the shell hooks in real bash, zsh and fish
+  sessions. Reports welcome.
 
 ## Install
 
