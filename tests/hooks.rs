@@ -29,10 +29,17 @@ static SESSION: Mutex<()> = Mutex::new(());
 /// Stands in for the watcher. Records the invocation, then lingers just long
 /// enough to catch the signal `precmd` sends when the command finishes.
 ///
-/// Traps `SIGUSR1` as its first act. The default disposition is to terminate,
-/// and `precmd` fires the moment the command returns — the same race the real
-/// watcher guards against, and the reason every command a test types is slow
-/// enough for the stub to be up before the signal lands.
+/// Traps `SIGUSR1` as soon as it has read its command. The default disposition
+/// is to terminate, and `precmd` fires the moment the command returns — the
+/// same race the real watcher guards against, and the reason every command a
+/// test types is slow enough for the stub to be up before the signal lands.
+///
+/// Reads `cmd` and `name` before that, with builtins. The files are shared,
+/// and the next command's `preexec` rewrites them: a stub that read them after
+/// its own command finished would record the next command as its own, and a
+/// readiness probe would count as a command a test typed. Until the trap is set
+/// the signal kills the stub outright, so a stub alive to record anything read
+/// its files while its command was still running.
 ///
 /// Sleeps in short steps because a POSIX shell runs a trap only once the
 /// foreground command returns: one long sleep would hold the handler for its
@@ -58,18 +65,26 @@ if [ "$1" = finish ]; then
   rm -f "$state/osc-start"
   exit 0
 fi
+cmd=""
+IFS= read -r cmd 2>/dev/null < "$state/cmd"
+has_name=""
+name=""
+if [ -f "$state/name" ]; then
+  has_name=1
+  IFS= read -r name 2>/dev/null < "$state/name"
+fi
 trap 'printf "signal %s %s\n" "$$" "$(cat "$state/exit" 2>/dev/null)" >> "$HSP_TEST_LOG"; exit 0' USR1
 {
   printf 'spawn %s %s\n' "$$" "$*"
-  printf 'cmd %s %s\n' "$$" "$(cat "$state/cmd" 2>/dev/null)"
-  if [ -f "$state/name" ]; then printf 'name %s %s\n' "$$" "$(cat "$state/name")"; fi
+  printf 'cmd %s %s\n' "$$" "$cmd"
+  if [ -n "$has_name" ]; then printf 'name %s %s\n' "$$" "$name"; fi
 } >> "$HSP_TEST_LOG"
 # Plays a desktop-app watcher whose command crossed the threshold, for commands
 # containing $HSP_STUB_REPORT: the readiness probe must never count.
 case " $* " in
   *" --osc "*)
     if [ -n "$HSP_STUB_REPORT" ]; then
-      case "$(cat "$state/cmd" 2>/dev/null)" in
+      case "$cmd" in
         *"$HSP_STUB_REPORT"*) printf '1000\nsleep\n' > "$state/osc-start" ;;
       esac
     fi
