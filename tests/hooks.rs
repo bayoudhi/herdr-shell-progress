@@ -749,6 +749,17 @@ mod bash {
     use super::*;
 
     #[test]
+    fn works_with_a_prompt_command_ending_in_a_semicolon() {
+        if skip_unless_installed(Shell::Bash) {
+            return;
+        }
+        let session = run_with_prelude(Shell::Bash, &[SLOW], "PROMPT_COMMAND=':;'", |_| {});
+        let spawns = tracked(&session);
+        assert_eq!(spawns.len(), 1, "{spawns:#?}");
+        assert_eq!(spawns[0].exit.as_deref(), Some("0"));
+    }
+
+    #[test]
     fn spawns_one_watcher_per_command_line() {
         one_watcher_per_command_line(Shell::Bash);
     }

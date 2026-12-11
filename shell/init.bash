@@ -177,7 +177,9 @@ if declare -p preexec_functions >/dev/null 2>&1; then
   _hsp_install_exit_trap=1
 elif [[ -z "$(trap -p DEBUG)" ]]; then
   trap '_hsp_debug_trap' DEBUG
-  PROMPT_COMMAND="_hsp_capture_status${PROMPT_COMMAND:+;$PROMPT_COMMAND};_hsp_precmd"
+  # Some prompt integrations (including pyenv-virtualenv) leave a trailing
+  # semicolon. A newline separates our last hook without producing `;;`.
+  PROMPT_COMMAND="_hsp_capture_status${PROMPT_COMMAND:+;$PROMPT_COMMAND}"$'\n'"_hsp_precmd"
   _hsp_install_exit_trap=1
 fi
 
