@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+
+      - name: Install shells (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh fish
+
+      - name: Install shells (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install fish
+          # Put /bin first so the tests use bash 3.2, the version macOS ships and
+          # the one shell/init.bash is written for, not a newer Homebrew bash.
+          # The Linux job covers bash 5.
+          echo /bin >> "$GITHUB_PATH"
+
+      - name: Check the shells are installed
+        # A hook test whose shell is missing skips and still passes, so fail here
+        # instead of letting those tests test nothing.
+        run: |
+          for sh in bash zsh fish; do
+            path=$(command -v "$sh") || { echo "::error::$sh is not installed, so its hook tests would be skipped"; exit 1; }
+            echo "$sh: $path, $("$sh" --version | head -n 1)"
+          done
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
