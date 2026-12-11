@@ -37,6 +37,11 @@ static SESSION: Mutex<()> = Mutex::new(());
 /// Sleeps in short steps because a POSIX shell runs a trap only once the
 /// foreground command returns: one long sleep would hold the handler for its
 /// whole duration.
+///
+/// Every line it records carries its own PID. Stubs overlap: on a slow machine
+/// one can handle its signal after the next command's stub has already
+/// recorded its spawn, so a line's place in the log says nothing about whose
+/// it is.
 const STUB: &str = r#"#!/bin/sh
 exec 0</dev/null
 state=""
@@ -53,11 +58,11 @@ if [ "$1" = finish ]; then
   rm -f "$state/osc-start"
   exit 0
 fi
-trap 'printf "signal %s\n" "$(cat "$state/exit" 2>/dev/null)" >> "$HSP_TEST_LOG"; exit 0' USR1
+trap 'printf "signal %s %s\n" "$$" "$(cat "$state/exit" 2>/dev/null)" >> "$HSP_TEST_LOG"; exit 0' USR1
 {
-  printf 'spawn %s\n' "$*"
-  printf 'cmd %s\n' "$(cat "$state/cmd" 2>/dev/null)"
-  if [ -f "$state/name" ]; then printf 'name %s\n' "$(cat "$state/name")"; fi
+  printf 'spawn %s %s\n' "$$" "$*"
+  printf 'cmd %s %s\n' "$$" "$(cat "$state/cmd" 2>/dev/null)"
+  if [ -f "$state/name" ]; then printf 'name %s %s\n' "$$" "$(cat "$state/name")"; fi
 } >> "$HSP_TEST_LOG"
 # Plays a desktop-app watcher whose command crossed the threshold, for commands
 # containing $HSP_STUB_REPORT: the readiness probe must never count.
@@ -138,6 +143,8 @@ fn which(bin: &str) -> Option<PathBuf> {
 /// One recorded watcher spawn.
 #[derive(Debug)]
 struct Spawn {
+    /// The stub's own PID, which every line it wrote is tagged with.
+    pid: String,
     argv: String,
     cmd: String,
     name: Option<String>,
@@ -397,37 +404,40 @@ fn settle(log: &Path) {
     }
 }
 
+/// Reads the stubs' `<tag> <pid> <rest>` lines back into spawns, matching each
+/// line to the spawn its writer recorded. Never by position: the readiness
+/// probe's stub can report its exit code after the next command's stub has
+/// started, and a parser that hands it to the newest spawn swaps the two.
 fn parse_log(text: &str) -> Vec<Spawn> {
     let mut out: Vec<Spawn> = Vec::new();
     for line in text.lines() {
-        let (tag, rest) = match line.split_once(' ') {
-            Some((t, r)) => (t, r.to_string()),
-            None => (line, String::new()),
+        let mut parts = line.splitn(3, ' ');
+        let (Some(tag), Some(pid)) = (parts.next(), parts.next()) else {
+            continue;
         };
+        let rest = parts.next().unwrap_or("").to_string();
         match tag {
             "spawn" => out.push(Spawn {
+                pid: pid.to_string(),
                 argv: rest,
                 cmd: String::new(),
                 name: None,
                 exit: None,
             }),
-            "cmd" => {
-                if let Some(s) = out.last_mut() {
-                    s.cmd = rest;
+            "cmd" | "name" | "signal" => {
+                // Newest first: a PID is reused only once its earlier owner has
+                // exited. A line with no spawn is a stub signalled before it
+                // could record one, and belongs to nobody.
+                if let Some(s) = out.iter_mut().rev().find(|s| s.pid == pid) {
+                    match tag {
+                        "cmd" => s.cmd = rest,
+                        "name" => s.name = Some(rest),
+                        _ => s.exit = Some(rest),
+                    }
                 }
             }
-            "name" => {
-                if let Some(s) = out.last_mut() {
-                    s.name = Some(rest);
-                }
-            }
-            // A stub's signal belongs to the spawn it was started for, which is
-            // the most recent one that has not been signalled yet.
-            "signal" => {
-                if let Some(s) = out.iter_mut().rev().find(|s| s.exit.is_none()) {
-                    s.exit = Some(rest);
-                }
-            }
+            // `finish` lines come from the foreground stub and are collected
+            // separately.
             _ => {}
         }
     }
